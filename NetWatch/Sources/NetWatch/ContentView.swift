@@ -341,7 +341,7 @@ enum MonitorTab: String, CaseIterable {
 // ── Main content view ─────────────────────────────────────────────────────────
 
 struct ContentView: View {
-    @StateObject private var monitor = NetworkMonitor()
+    @EnvironmentObject var monitor: NetworkMonitor
     @State private var selectedTab: MonitorTab = .byApp
     @State private var expandedProcesses: Set<String> = []
 

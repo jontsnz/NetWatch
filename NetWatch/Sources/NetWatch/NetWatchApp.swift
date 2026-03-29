@@ -3,6 +3,8 @@ import AppKit
 
 @main
 struct NetWatchApp: App {
+    @StateObject private var monitor = NetworkMonitor()
+
     init() {
         // Ensure the app appears in the Dock even when run as a bare executable
         // (not inside a .app bundle). This sets the activation policy to "regular"
@@ -13,11 +15,29 @@ struct NetWatchApp: App {
     var body: some Scene {
         WindowGroup("NetWatch – Network Monitor") {
             ContentView()
+                .environmentObject(monitor)
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) { }
         }
+
+        // ── Menu bar widget (macOS 13+) ──────────────────────────────────
+        // Shows live bandwidth totals in the menu bar. Clicking opens a
+        // popover with the top 5 apps by bandwidth.
+        MenuBarExtra {
+            MenuBarPopoverView(monitor: monitor)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "network")
+                Text(menuBarLabel(
+                    inRate: monitor.bandwidth.inRate,
+                    outRate: monitor.bandwidth.outRate
+                ))
+                .font(.system(.caption2, design: .monospaced))
+            }
+        }
+        .menuBarExtraStyle(.window)
     }
 }
