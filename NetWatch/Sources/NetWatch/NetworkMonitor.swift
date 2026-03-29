@@ -1,0 +1,373 @@
+import Foundation
+import Combine
+import AppKit   // NSImage, NSWorkspace
+
+// ── Data types ────────────────────────────────────────────────────────────────
+
+struct Connection: Identifiable {
+    let id = UUID()
+    let proto: String
+    let localIP: String
+    let localPort: String
+    let remoteIP: String
+    let remotePort: String
+    let state: String
+    let isLAN: Bool
+    // Per-app attribution
+    var processName: String = "Unknown"
+    var pid: Int = 0
+}
+
+struct AppTrafficEntry: Identifiable {
+    let id = UUID()
+    let processName: String
+    let pid: Int
+    var icon: NSImage?
+    var connections: [Connection]
+    var internetConns: [Connection] { connections.filter { !$0.isLAN } }
+    var lanConns:      [Connection] { connections.filter {  $0.isLAN } }
+    var totalConns:    Int          { connections.count }
+}
+
+struct InterfaceSample {
+    let ibytes: UInt64
+    let obytes: UInt64
+}
+
+struct BandwidthSnapshot {
+    let inRate: Double   // bytes/sec
+    let outRate: Double  // bytes/sec
+    let elapsed: Double
+}
+
+// ── Private-address classifier ────────────────────────────────────────────────
+
+private let privateRanges: [(UInt32, UInt32)] = {
+    func cidr(_ base: String, _ bits: Int) -> (UInt32, UInt32) {
+        let parts = base.split(separator: ".").compactMap { UInt32($0) }
+        let ip = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]
+        let mask = bits == 32 ? UInt32.max : ~(UInt32.max >> bits)
+        return (ip & mask, mask)
+    }
+    return [
+        cidr("10.0.0.0",   8),
+        cidr("172.16.0.0", 12),
+        cidr("192.168.0.0",16),
+        cidr("127.0.0.0",  8),
+        cidr("169.254.0.0",16),
+    ]
+}()
+
+func isPrivateIP(_ ipStr: String) -> Bool {
+    let parts = ipStr.split(separator: ".").compactMap { UInt32($0) }
+    guard parts.count == 4 else { return false }
+    let ip = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]
+    return privateRanges.contains { (network, mask) in (ip & mask) == network }
+}
+
+// ── Shell helper ──────────────────────────────────────────────────────────────
+
+func shell(_ args: [String]) -> String {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    proc.arguments = args
+    let pipe = Pipe()
+    proc.standardOutput = pipe
+    proc.standardError = Pipe()
+    try? proc.run()
+    proc.waitUntilExit()
+    return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+}
+
+// ── lsof parser ───────────────────────────────────────────────────────────────
+// Maps (localPort, remoteIP, remotePort) → (pid, processName)
+
+struct LsofEntry {
+    let processName: String
+    let pid: Int
+    let localPort: String
+    let remoteIP: String
+    let remotePort: String
+    let proto: String
+}
+
+func parseLsof() -> [LsofEntry] {
+    // -i = internet sockets, -n = no hostname resolution, -P = no port names
+    let output = shell(["lsof", "-i", "-n", "-P"])
+    var entries: [LsofEntry] = []
+
+    for line in output.components(separatedBy: "\n") {
+        let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+        // Columns: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
+        // NAME looks like: 1.2.3.4:port->5.6.7.8:port (ESTABLISHED)
+        //              or: *:port (LISTEN)
+        guard parts.count >= 9 else { continue }
+
+        let processName = String(parts[0])
+            .replacingOccurrences(of: "\\x20", with: " ")  // lsof escapes spaces
+        guard let pid = Int(parts[1]) else { continue }
+
+        let proto = String(parts[7]).lowercased()
+        guard proto.hasPrefix("tcp") || proto.hasPrefix("udp") else { continue }
+
+        let name = String(parts[8])
+
+        // Parse "local->remote (STATE)" or "local->remote"
+        let nameClean = name.components(separatedBy: " ").first ?? name
+        let sides = nameClean.components(separatedBy: "->")
+        guard sides.count == 2 else { continue }
+
+        let localSide  = sides[0]
+        let remoteSide = sides[1]
+
+        func splitAddr(_ s: String) -> (String, String) {
+            // IPv4: 1.2.3.4:port  or  *:port
+            // IPv6: [::1]:port
+            if s.hasPrefix("[") {
+                // IPv6 bracket notation
+                if let bracket = s.lastIndex(of: "]"),
+                   let colon  = s.index(bracket, offsetBy: 1, limitedBy: s.endIndex),
+                   s[colon] == ":" {
+                    let ip   = String(s[s.index(after: s.startIndex)..<bracket])
+                    let port = String(s[s.index(after: colon)...])
+                    return (ip, port)
+                }
+                return (s, "0")
+            }
+            // IPv4 or hostname
+            if let lastColon = s.lastIndex(of: ":") {
+                let ip   = String(s[s.startIndex..<lastColon])
+                let port = String(s[s.index(after: lastColon)...])
+                return (ip, port)
+            }
+            return (s, "0")
+        }
+
+        let (localIP,  localPort)  = splitAddr(localSide)
+        let (remoteIP, remotePort) = splitAddr(remoteSide)
+
+        guard remoteIP != "*", remoteIP != "0.0.0.0", remoteIP != "::" else { continue }
+
+        entries.append(LsofEntry(
+            processName: processName,
+            pid:         pid,
+            localPort:   localPort,
+            remoteIP:    remoteIP,
+            remotePort:  remotePort,
+            proto:       proto
+        ))
+    }
+    return entries
+}
+
+// ── App icon cache ────────────────────────────────────────────────────────────
+
+private var iconCache: [String: NSImage] = [:]
+
+func appIcon(for processName: String, pid: Int) -> NSImage? {
+    if let cached = iconCache[processName] { return cached }
+
+    // Try to find the running app by PID
+    let apps = NSWorkspace.shared.runningApplications
+    if let app = apps.first(where: { $0.processIdentifier == pid32(pid) }),
+       let icon = app.icon {
+        iconCache[processName] = icon
+        return icon
+    }
+
+    // Fallback: search by localised name
+    if let app = apps.first(where: {
+        $0.localizedName?.lowercased() == processName.lowercased() ||
+        $0.executableURL?.lastPathComponent.lowercased() == processName.lowercased()
+    }), let icon = app.icon {
+        iconCache[processName] = icon
+        return icon
+    }
+
+    return nil
+}
+
+private func pid32(_ pid: Int) -> pid_t { pid_t(pid) }
+
+// ── NetworkMonitor (ObservableObject) ─────────────────────────────────────────
+
+@MainActor
+final class NetworkMonitor: ObservableObject {
+
+    // Published state
+    @Published var bandwidth = BandwidthSnapshot(inRate: 0, outRate: 0, elapsed: 2)
+    @Published var connections: [Connection] = []
+    @Published var internetConns: [Connection] = []
+    @Published var lanConns: [Connection] = []
+    @Published var internetIPs: [String] = []
+    @Published var lanIPs: [String] = []
+    @Published var appEntries: [AppTrafficEntry] = []   // ← NEW: per-app
+    @Published var lastUpdated = Date()
+
+    // History for sparkline (last 60 samples)
+    @Published var inHistory:  [Double] = Array(repeating: 0, count: 60)
+    @Published var outHistory: [Double] = Array(repeating: 0, count: 60)
+
+    private var prevSample: InterfaceSample? = nil
+    private var prevTime: Date = Date()
+    private var timer: AnyCancellable?
+    private let iface = "en0"
+    private let interval: TimeInterval = 2
+
+    init() {
+        prevSample = readIfaceSample()
+        prevTime   = Date()
+        timer = Timer.publish(every: interval, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refresh() }
+            }
+    }
+
+    // ── Refresh ───────────────────────────────────────────────────────────────
+
+    private func refresh() {
+        let now     = Date()
+        let elapsed = now.timeIntervalSince(prevTime)
+        let curr    = readIfaceSample()
+
+        if let prev = prevSample, elapsed > 0 {
+            let dIn  = curr.ibytes >= prev.ibytes ? Double(curr.ibytes - prev.ibytes) : 0
+            let dOut = curr.obytes >= prev.obytes ? Double(curr.obytes - prev.obytes) : 0
+            bandwidth = BandwidthSnapshot(
+                inRate:  dIn  / elapsed,
+                outRate: dOut / elapsed,
+                elapsed: elapsed
+            )
+            inHistory.append(dIn / elapsed)
+            outHistory.append(dOut / elapsed)
+            if inHistory.count  > 60 { inHistory.removeFirst() }
+            if outHistory.count > 60 { outHistory.removeFirst() }
+        }
+
+        prevSample = curr
+        prevTime   = now
+
+        // ── Parse lsof for per-app attribution ────────────────────────────────
+        let lsofEntries = parseLsof()
+
+        // Build lookup: (localPort, remoteIP, remotePort) → LsofEntry
+        var lsofMap: [String: LsofEntry] = [:]
+        for e in lsofEntries {
+            let key = "\(e.localPort)-\(e.remoteIP)-\(e.remotePort)"
+            lsofMap[key] = e
+        }
+
+        // ── Parse netstat connections ─────────────────────────────────────────
+        var conns = readConnections()
+
+        // Annotate each connection with process info from lsof
+        for i in conns.indices {
+            let key = "\(conns[i].localPort)-\(conns[i].remoteIP)-\(conns[i].remotePort)"
+            if let lsof = lsofMap[key] {
+                conns[i].processName = lsof.processName
+                conns[i].pid         = lsof.pid
+            } else {
+                // Try matching just by remote IP + port (UDP may differ)
+                let altKey = "\(conns[i].remoteIP)-\(conns[i].remotePort)"
+                if let lsof = lsofEntries.first(where: {
+                    "\($0.remoteIP)-\($0.remotePort)" == altKey
+                }) {
+                    conns[i].processName = lsof.processName
+                    conns[i].pid         = lsof.pid
+                }
+            }
+        }
+
+        connections   = conns
+        internetConns = conns.filter { !$0.isLAN }
+        lanConns      = conns.filter {  $0.isLAN }
+        internetIPs   = Array(Set(internetConns.map { $0.remoteIP })).sorted()
+        lanIPs        = Array(Set(lanConns.map      { $0.remoteIP })).sorted()
+
+        // ── Build per-app entries ─────────────────────────────────────────────
+        var appMap: [String: AppTrafficEntry] = [:]
+        for conn in conns {
+            let key = "\(conn.processName)-\(conn.pid)"
+            if appMap[key] == nil {
+                let icon = appIcon(for: conn.processName, pid: conn.pid)
+                appMap[key] = AppTrafficEntry(
+                    processName: conn.processName,
+                    pid:         conn.pid,
+                    icon:        icon,
+                    connections: []
+                )
+            }
+            appMap[key]!.connections.append(conn)
+        }
+
+        // Sort by total connection count descending
+        appEntries = appMap.values.sorted {
+            $0.totalConns > $1.totalConns
+        }
+
+        lastUpdated = now
+    }
+
+    // ── netstat -ib parser ────────────────────────────────────────────────────
+
+    private func readIfaceSample() -> InterfaceSample {
+        let output = shell(["netstat", "-ib"])
+        for line in output.components(separatedBy: "\n") {
+            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard parts.count >= 10,
+                  String(parts[0]) == iface,
+                  parts[2].hasPrefix("<Link#") else { continue }
+            let ibytes = UInt64(parts[6]) ?? 0
+            let obytes = UInt64(parts[9]) ?? 0
+            return InterfaceSample(ibytes: ibytes, obytes: obytes)
+        }
+        return InterfaceSample(ibytes: 0, obytes: 0)
+    }
+
+    // ── netstat -n -f inet parser ─────────────────────────────────────────────
+
+    private func readConnections() -> [Connection] {
+        let output = shell(["netstat", "-n", "-f", "inet"])
+        var result: [Connection] = []
+        for line in output.components(separatedBy: "\n") {
+            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard parts.count >= 5 else { continue }
+            let proto = String(parts[0]).lowercased()
+            guard proto.hasPrefix("tcp") || proto.hasPrefix("udp") else { continue }
+
+            func splitDotted(_ s: String) -> (String, String) {
+                guard let dot = s.lastIndex(of: ".") else { return (s, "0") }
+                let ip   = String(s[s.startIndex..<dot])
+                let port = String(s[s.index(after: dot)...])
+                return (ip, port)
+            }
+
+            let (localIP,  localPort)  = splitDotted(String(parts[3]))
+            let (remoteIP, remotePort) = splitDotted(String(parts[4]))
+
+            guard remoteIP != "*", remoteIP != "0.0.0.0", remoteIP != "::" else { continue }
+
+            let state = parts.count > 5 ? String(parts[5]) : ""
+            result.append(Connection(
+                proto:      proto,
+                localIP:    localIP,
+                localPort:  localPort,
+                remoteIP:   remoteIP,
+                remotePort: remotePort,
+                state:      state,
+                isLAN:      isPrivateIP(remoteIP)
+            ))
+        }
+        return result
+    }
+}
+
+// ── Formatting helpers ────────────────────────────────────────────────────────
+
+func formatRate(_ bps: Double) -> String {
+    if bps < 1024        { return String(format: "%.0f B/s",  bps) }
+    if bps < 1024*1024   { return String(format: "%.1f KB/s", bps/1024) }
+    if bps < 1024*1024*1024 { return String(format: "%.2f MB/s", bps/1024/1024) }
+    return String(format: "%.2f GB/s", bps/1024/1024/1024)
+}
