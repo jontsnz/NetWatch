@@ -337,6 +337,7 @@ func parseNettop() -> [NettopProcessEntry] {
 final class NetworkMonitor: ObservableObject {
 
     // Published state
+    @Published var isInitialLoad: Bool = true
     @Published var bandwidth = BandwidthSnapshot(inRate: 0, outRate: 0, elapsed: 2)
     @Published var connections: [Connection] = []
     @Published var internetConns: [Connection] = []
@@ -520,6 +521,7 @@ final class NetworkMonitor: ObservableObject {
         }
 
         lastUpdated = now
+        if isInitialLoad { isInitialLoad = false }
     }
 
     // ── netstat -ib parser: sum ALL active physical interfaces ────────────────

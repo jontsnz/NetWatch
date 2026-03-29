@@ -37,11 +37,16 @@ struct NetWatchApp: App {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "network")
-                Text(menuBarLabel(
-                    inRate: monitor.bandwidth.inRate,
-                    outRate: monitor.bandwidth.outRate
-                ))
-                .font(.system(.caption2, design: .monospaced))
+                if monitor.isInitialLoad {
+                    Text("measuring…")
+                        .font(.system(.caption2, design: .monospaced))
+                } else {
+                    Text(menuBarLabel(
+                        inRate: monitor.bandwidth.inRate,
+                        outRate: monitor.bandwidth.outRate
+                    ))
+                    .font(.system(.caption2, design: .monospaced))
+                }
             }
         }
         .menuBarExtraStyle(.window)

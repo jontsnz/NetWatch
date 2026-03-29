@@ -34,6 +34,7 @@ struct BandwidthCard: View {
     let history: [Double]
     let color: Color
     let icon: String
+    var isLoading: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -45,9 +46,20 @@ struct BandwidthCard: View {
                     .foregroundColor(.secondary)
                 Spacer()
             }
-            Text(formatRate(rate))
-                .font(.system(.title2, design: .monospaced).bold())
-                .foregroundColor(color)
+            if isLoading {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Measuring…")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                .frame(height: 24)
+            } else {
+                Text(formatRate(rate))
+                    .font(.system(.title2, design: .monospaced).bold())
+                    .foregroundColor(color)
+            }
             SparklineView(data: history, color: color)
                 .frame(height: 36)
         }
@@ -408,18 +420,33 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("NetWatch")
                                 .font(.title2.bold())
-                            Text("All interfaces · Updated \(ts)")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                            if monitor.isInitialLoad {
+                                HStack(spacing: 4) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Gathering initial data…")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                            } else {
+                                Text("All interfaces · Updated \(ts)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                         }
                         Spacer()
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 8, height: 8)
-                            .overlay(
-                                Circle()
-                                    .stroke(Color.green.opacity(0.4), lineWidth: 4)
-                            )
+                        if monitor.isInitialLoad {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 8, height: 8)
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.green.opacity(0.4), lineWidth: 4)
+                                )
+                        }
                     }
                     .padding(.bottom, 4)
 
@@ -430,21 +457,24 @@ struct ContentView: View {
                             rate: monitor.bandwidth.inRate,
                             history: monitor.inHistory,
                             color: .blue,
-                            icon: "arrow.down.circle.fill"
+                            icon: "arrow.down.circle.fill",
+                            isLoading: monitor.isInitialLoad
                         )
                         BandwidthCard(
                             title: "Upload",
                             rate: monitor.bandwidth.outRate,
                             history: monitor.outHistory,
                             color: .orange,
-                            icon: "arrow.up.circle.fill"
+                            icon: "arrow.up.circle.fill",
+                            isLoading: monitor.isInitialLoad
                         )
                         BandwidthCard(
                             title: "Total",
                             rate: monitor.bandwidth.inRate + monitor.bandwidth.outRate,
                             history: zip(monitor.inHistory, monitor.outHistory).map(+),
                             color: .purple,
-                            icon: "arrow.up.arrow.down.circle.fill"
+                            icon: "arrow.up.arrow.down.circle.fill",
+                            isLoading: monitor.isInitialLoad
                         )
                     }
 
@@ -506,7 +536,17 @@ struct ContentView: View {
 
     @ViewBuilder
     private var byAppSplitView: some View {
-        if monitor.appEntries.isEmpty {
+        if monitor.isInitialLoad {
+            VStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.regular)
+                Text("Discovering network connections…")
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .padding()
+        } else if monitor.appEntries.isEmpty {
             Text("No active connections")
                 .font(.caption)
                 .foregroundColor(.secondary)

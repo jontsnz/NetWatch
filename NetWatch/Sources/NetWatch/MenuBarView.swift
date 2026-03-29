@@ -15,31 +15,53 @@ struct MenuBarPopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             // ── Header: total bandwidth ──────────────────────────────────
-            HStack(spacing: 16) {
-                Label {
-                    Text(formatRate(monitor.bandwidth.inRate))
-                        .font(.system(.title3, design: .monospaced).bold())
-                } icon: {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .foregroundColor(.blue)
+            if monitor.isInitialLoad {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Measuring bandwidth…")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                    Spacer()
                 }
+                .padding(.bottom, 4)
+            } else {
+                HStack(spacing: 16) {
+                    Label {
+                        Text(formatRate(monitor.bandwidth.inRate))
+                            .font(.system(.title3, design: .monospaced).bold())
+                    } icon: {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundColor(.blue)
+                    }
 
-                Label {
-                    Text(formatRate(monitor.bandwidth.outRate))
-                        .font(.system(.title3, design: .monospaced).bold())
-                } icon: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .foregroundColor(.orange)
+                    Label {
+                        Text(formatRate(monitor.bandwidth.outRate))
+                            .font(.system(.title3, design: .monospaced).bold())
+                    } icon: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .foregroundColor(.orange)
+                    }
+
+                    Spacer()
                 }
-
-                Spacer()
+                .padding(.bottom, 4)
             }
-            .padding(.bottom, 4)
 
             Divider()
 
             // ── Top 5 apps by bandwidth ──────────────────────────────────
-            if topApps.isEmpty {
+            if monitor.isInitialLoad {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Discovering apps…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 8)
+            } else if topApps.isEmpty {
                 Text("No active connections")
                     .font(.caption)
                     .foregroundColor(.secondary)
