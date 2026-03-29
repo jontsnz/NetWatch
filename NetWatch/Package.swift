@@ -7,7 +7,11 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "NetWatch",
-            path: "Sources/NetWatch"
+            path: "Sources/NetWatch",
+            exclude: ["Info.plist"],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "Sources/NetWatch/Info.plist"])
+            ]
         )
     ]
 )

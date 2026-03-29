@@ -84,9 +84,20 @@ func shell(_ args: [String]) -> String {
     let pipe = Pipe()
     proc.standardOutput = pipe
     proc.standardError = Pipe()
-    try? proc.run()
-    proc.waitUntilExit()
-    return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    // Set termination handler BEFORE run() to avoid race conditions
+    let sem = DispatchSemaphore(value: 0)
+    proc.terminationHandler = { _ in sem.signal() }
+    do {
+        try proc.run()
+    } catch {
+        return ""
+    }
+    // Read all stdout (blocks until process closes its stdout)
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    // Wait for process to fully exit (semaphore avoids pumping the main run loop,
+    // unlike waitUntilExit() which spins the run loop and crashes during SwiftUI init)
+    sem.wait()
+    return String(data: data, encoding: .utf8) ?? ""
 }
 
 // ── lsof parser ───────────────────────────────────────────────────────────────
@@ -275,21 +286,37 @@ final class NetworkMonitor: ObservableObject {
     private var prevProcessBytes: [String: (in: UInt64, out: UInt64)] = [:]
 
     init() {
-        prevSample = readIfaceSample()
+        prevSample = nil
         prevTime   = Date()
-        timer = Timer.publish(every: interval, on: .main, in: .common)
-            .autoconnect()
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in self?.refresh() }
-            }
+        // Gather initial sample on a background thread to avoid blocking the main run loop
+        Task {
+            let sample = await Task.detached {
+                NetworkMonitor.readIfaceSampleSync(iface: "en0")
+            }.value
+            self.prevSample = sample
+            self.prevTime = Date()
+            // Start the timer only after we have the initial sample
+            self.timer = Timer.publish(every: self.interval, on: .main, in: .common)
+                .autoconnect()
+                .sink { [weak self] _ in
+                    Task { @MainActor [weak self] in await self?.refresh() }
+                }
+        }
     }
 
     // ── Refresh ───────────────────────────────────────────────────────────────
 
-    private func refresh() {
+    private func refresh() async {
         let now     = Date()
         let elapsed = now.timeIntervalSince(prevTime)
-        let curr    = readIfaceSample()
+        let ifaceCopy = iface
+        // Run blocking shell commands off the main thread
+        let (curr, lsofEntries, rawConns) = await Task.detached {
+            let sample = NetworkMonitor.readIfaceSampleSync(iface: ifaceCopy)
+            let lsof   = parseLsof()
+            let conns  = NetworkMonitor.readConnectionsSync()
+            return (sample, lsof, conns)
+        }.value
 
         if let prev = prevSample, elapsed > 0 {
             let dIn  = curr.ibytes >= prev.ibytes ? Double(curr.ibytes - prev.ibytes) : 0
@@ -308,9 +335,6 @@ final class NetworkMonitor: ObservableObject {
         prevSample = curr
         prevTime   = now
 
-        // ── Parse lsof for per-app attribution ────────────────────────────────
-        let lsofEntries = parseLsof()
-
         // Build lookup: (localPort, remoteIP, remotePort) → LsofEntry
         var lsofMap: [String: LsofEntry] = [:]
         for e in lsofEntries {
@@ -318,8 +342,8 @@ final class NetworkMonitor: ObservableObject {
             lsofMap[key] = e
         }
 
-        // ── Parse netstat connections ─────────────────────────────────────────
-        var conns = readConnections()
+        // ── Annotate connections with process info ──────────────────────────
+        var conns = rawConns
 
         // Annotate each connection with process info from lsof
         for i in conns.indices {
@@ -395,9 +419,9 @@ final class NetworkMonitor: ObservableObject {
         lastUpdated = now
     }
 
-    // ── netstat -ib parser ────────────────────────────────────────────────────
+    // ── netstat -ib parser (nonisolated static so it can run off main actor) ──
 
-    private func readIfaceSample() -> InterfaceSample {
+    nonisolated static func readIfaceSampleSync(iface: String) -> InterfaceSample {
         let output = shell(["netstat", "-ib"])
         for line in output.components(separatedBy: "\n") {
             let parts = line.split(separator: " ", omittingEmptySubsequences: true)
@@ -411,9 +435,9 @@ final class NetworkMonitor: ObservableObject {
         return InterfaceSample(ibytes: 0, obytes: 0)
     }
 
-    // ── netstat -n -b -f inet parser ─────────────────────────────────────────────
+    // ── netstat -n -b -f inet parser (nonisolated static) ───────────────────────
 
-    private func readConnections() -> [Connection] {
+    nonisolated static func readConnectionsSync() -> [Connection] {
         let output = shell(["netstat", "-n", "-b", "-f", "inet"])
         var result: [Connection] = []
         for line in output.components(separatedBy: "\n") {
