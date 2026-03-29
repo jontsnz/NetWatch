@@ -19,6 +19,8 @@ struct Connection: Identifiable {
     // Per-connection byte counts
     var bytesIn: UInt64 = 0
     var bytesOut: UInt64 = 0
+    // Hostname resolution
+    var hostname: String? = nil
 }
 
 struct AppTrafficEntry: Identifiable {
@@ -197,6 +199,53 @@ func appIcon(for processName: String, pid: Int) -> NSImage? {
 
 private func pid32(_ pid: Int) -> pid_t { pid_t(pid) }
 
+// ── Hostname resolution cache ─────────────────────────────────────────────────
+
+private var hostnameCache: [String: String] = [:]
+private let hostnameQueue = DispatchQueue(label: "com.netwatch.hostname", qos: .utility)
+
+func resolveHostname(for ip: String) -> String? {
+    // Return cached result if available
+    if let cached = hostnameCache[ip] {
+        return cached.isEmpty ? nil : cached
+    }
+    
+    // Resolve asynchronously on background queue
+    hostnameQueue.async {
+        var sin = sockaddr_in()
+        sin.sin_family = sa_family_t(AF_INET)
+        sin.sin_port = 0
+        
+        // Convert IP string to in_addr
+        guard inet_pton(AF_INET, ip, &sin.sin_addr) == 1 else {
+            DispatchQueue.main.async {
+                hostnameCache[ip] = ""
+            }
+            return
+        }
+        
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let result = withUnsafePointer(to: &sin) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                getnameinfo(sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size),
+                           &host, socklen_t(host.count),
+                           nil, 0, NI_NAMEREQD)
+            }
+        }
+        
+        DispatchQueue.main.async {
+            if result == 0 {
+                let hostname = String(cString: host)
+                hostnameCache[ip] = hostname
+            } else {
+                hostnameCache[ip] = ""
+            }
+        }
+    }
+    
+    return nil
+}
+
 // ── NetworkMonitor (ObservableObject) ─────────────────────────────────────────
 
 @MainActor
@@ -287,6 +336,11 @@ final class NetworkMonitor: ObservableObject {
                     conns[i].processName = lsof.processName
                     conns[i].pid         = lsof.pid
                 }
+            }
+            
+            // Resolve hostname for remote IP (async, cached)
+            if let hostname = resolveHostname(for: conns[i].remoteIP) {
+                conns[i].hostname = hostname
             }
         }
 

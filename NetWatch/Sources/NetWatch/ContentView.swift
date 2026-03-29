@@ -129,9 +129,24 @@ struct ConnectionRow: View {
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundColor(.secondary)
                 .frame(width: 36, alignment: .leading)
-            Text(conn.remoteIP)
-                .font(.system(.caption, design: .monospaced))
+            
+            // Show hostname prominently if available, otherwise show IP
+            if let hostname = conn.hostname {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(hostname)
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1)
+                    Text(conn.remoteIP)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
                 .frame(minWidth: 120, alignment: .leading)
+            } else {
+                Text(conn.remoteIP)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(minWidth: 120, alignment: .leading)
+            }
+            
             Text(":\(conn.remotePort)")
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundColor(.secondary)
