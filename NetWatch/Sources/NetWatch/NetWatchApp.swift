@@ -21,6 +21,12 @@ struct NetWatchApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) { }
+            CommandGroup(replacing: .appTermination) {
+                Button("Quit Netwatch") {
+                    NSApplication.shared.terminate(nil)
+                }
+                .keyboardShortcut("q", modifiers: .command)
+            }
         }
 
         // ── Menu bar widget (macOS 13+) ──────────────────────────────────

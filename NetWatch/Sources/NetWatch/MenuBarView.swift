@@ -67,6 +67,34 @@ struct MenuBarPopoverView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
+
+            Divider()
+
+            // ── Actions ─────────────────────────────────────────────────
+            HStack {
+                Button {
+                    // Bring the main window to front
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                    if let window = NSApplication.shared.windows.first(where: { $0.canBecomeMain }) {
+                        window.makeKeyAndOrderFront(nil)
+                    }
+                } label: {
+                    Label("Open Netwatch", systemImage: "macwindow")
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+
+                Spacer()
+
+                Button {
+                    NSApplication.shared.terminate(nil)
+                } label: {
+                    Label("Quit Netwatch", systemImage: "power")
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .keyboardShortcut("q", modifiers: .command)
+            }
         }
         .padding(14)
         .frame(width: 320)
