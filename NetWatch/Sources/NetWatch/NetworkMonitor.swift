@@ -44,6 +44,13 @@ struct InterfaceSample {
     let obytes: UInt64
 }
 
+struct NettopProcessEntry {
+    let processName: String
+    let pid: Int
+    var bytesIn: UInt64 = 0
+    var bytesOut: UInt64 = 0
+}
+
 struct BandwidthSnapshot {
     let inRate: Double   // bytes/sec
     let outRate: Double  // bytes/sec
@@ -257,6 +264,73 @@ func resolveHostname(for ip: String) -> String? {
     return nil
 }
 
+// ── nettop parser ─────────────────────────────────────────────────────────────
+// Uses nettop to get accurate per-process bandwidth including QUIC/UDP traffic
+
+func parseNettop() -> [NettopProcessEntry] {
+    // -x = non-interactive, -P = show process lines only (not individual connections)
+    // -k = columns to hide (we only want bytes_in/bytes_out)
+    // -t wifi -t wired = only wifi and wired interfaces
+    // -l 1 = one sample
+    // -J bytes_in,bytes_out = only show these columns
+    let output = shell(["nettop", "-x", "-P",
+                        "-k", "state,interface,rx_dupe,rx_ooo,re-tx,rtt_avg,rcvsize,tx_win,tc_class,tc_mgt,cc_algo,P,C,R",
+                        "-t", "wifi", "-t", "wired",
+                        "-l", "1"])
+    var entries: [NettopProcessEntry] = []
+
+    for line in output.components(separatedBy: "\n") {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        // Skip header and empty lines
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("time") else { continue }
+
+        // nettop output format (space-separated, process name may contain spaces):
+        // "timestamp processName.PID                    bytes_in       bytes_out ..."
+        // Process lines have the process name starting right after the timestamp
+        // Connection sub-lines start with whitespace and a protocol prefix (tcp4, udp4, etc.)
+        
+        // Skip connection sub-lines (they start with whitespace + protocol)
+        if trimmed.hasPrefix("tcp") || trimmed.hasPrefix("udp") { continue }
+        
+        let parts = trimmed.split(separator: " ", omittingEmptySubsequences: true)
+        // Need at least: timestamp, processName.PID, bytes_in, bytes_out
+        guard parts.count >= 4 else { continue }
+        
+        // Last two columns are bytes_in and bytes_out
+        guard let bytesIn = UInt64(parts[parts.count - 2]),
+              let bytesOut = UInt64(parts[parts.count - 1]) else { continue }
+        
+        // Skip the "W" and "arch" columns if present (they appear after bytes)
+        // Actually, bytes_in and bytes_out are the last numeric columns
+        // The process identifier is everything between timestamp and the byte counts
+        // Format: "timestamp processName.PID    bytes_in    bytes_out"
+        
+        // Extract process name and PID from the identifier
+        // The identifier looks like "Brave Browser H.2058" (name.PID)
+        // We need to find the last dot followed by digits
+        let timestamp = String(parts[0])
+        _ = timestamp // consumed
+        
+        // Reconstruct the process identifier (everything between timestamp and last 2 numeric cols)
+        // Find the process identifier by joining parts between index 1 and (count-2)
+        let procParts = parts[1..<(parts.count - 2)]
+        let procIdentifier = procParts.joined(separator: " ")
+        
+        // Split "ProcessName.PID" on last dot
+        guard let lastDot = procIdentifier.lastIndex(of: ".") else { continue }
+        let name = String(procIdentifier[procIdentifier.startIndex..<lastDot])
+        guard let pid = Int(procIdentifier[procIdentifier.index(after: lastDot)...]) else { continue }
+        
+        entries.append(NettopProcessEntry(
+            processName: name,
+            pid: pid,
+            bytesIn: bytesIn,
+            bytesOut: bytesOut
+        ))
+    }
+    return entries
+}
+
 // ── NetworkMonitor (ObservableObject) ─────────────────────────────────────────
 
 @MainActor
@@ -269,7 +343,7 @@ final class NetworkMonitor: ObservableObject {
     @Published var lanConns: [Connection] = []
     @Published var internetIPs: [String] = []
     @Published var lanIPs: [String] = []
-    @Published var appEntries: [AppTrafficEntry] = []   // ← NEW: per-app
+    @Published var appEntries: [AppTrafficEntry] = []   // per-app bandwidth
     @Published var lastUpdated = Date()
 
     // History for sparkline (last 60 samples)
@@ -279,10 +353,9 @@ final class NetworkMonitor: ObservableObject {
     private var prevSample: InterfaceSample? = nil
     private var prevTime: Date = Date()
     private var timer: AnyCancellable?
-    private let iface = "en0"
     private let interval: TimeInterval = 2
     
-    // Per-process bandwidth tracking
+    // Per-process bandwidth tracking (using nettop cumulative bytes)
     private var prevProcessBytes: [String: (in: UInt64, out: UInt64)] = [:]
 
     init() {
@@ -290,11 +363,18 @@ final class NetworkMonitor: ObservableObject {
         prevTime   = Date()
         // Gather initial sample on a background thread to avoid blocking the main run loop
         Task {
-            let sample = await Task.detached {
-                NetworkMonitor.readIfaceSampleSync(iface: "en0")
+            let (sample, nettopEntries) = await Task.detached {
+                let s = NetworkMonitor.readAllIfacesSampleSync()
+                let n = parseNettop()
+                return (s, n)
             }.value
             self.prevSample = sample
             self.prevTime = Date()
+            // Seed nettop baseline so first refresh shows deltas
+            for entry in nettopEntries {
+                let nettopKey = "nettop-\(entry.pid)"
+                self.prevProcessBytes[nettopKey] = (in: entry.bytesIn, out: entry.bytesOut)
+            }
             // Start the timer only after we have the initial sample
             self.timer = Timer.publish(every: self.interval, on: .main, in: .common)
                 .autoconnect()
@@ -309,13 +389,13 @@ final class NetworkMonitor: ObservableObject {
     private func refresh() async {
         let now     = Date()
         let elapsed = now.timeIntervalSince(prevTime)
-        let ifaceCopy = iface
         // Run blocking shell commands off the main thread
-        let (curr, lsofEntries, rawConns) = await Task.detached {
-            let sample = NetworkMonitor.readIfaceSampleSync(iface: ifaceCopy)
-            let lsof   = parseLsof()
-            let conns  = NetworkMonitor.readConnectionsSync()
-            return (sample, lsof, conns)
+        let (curr, lsofEntries, rawConns, nettopEntries) = await Task.detached {
+            let sample  = NetworkMonitor.readAllIfacesSampleSync()
+            let lsof    = parseLsof()
+            let conns   = NetworkMonitor.readConnectionsSync()
+            let nettop  = parseNettop()
+            return (sample, lsof, conns, nettop)
         }.value
 
         if let prev = prevSample, elapsed > 0 {
@@ -374,41 +454,64 @@ final class NetworkMonitor: ObservableObject {
         internetIPs   = Array(Set(internetConns.map { $0.remoteIP })).sorted()
         lanIPs        = Array(Set(lanConns.map      { $0.remoteIP })).sorted()
 
-        // ── Build per-app entries ─────────────────────────────────────────────
-        var appMap: [String: AppTrafficEntry] = [:]
+        // ── Build per-app entries using nettop for accurate bandwidth ──────────
+        // nettop captures ALL traffic per process (TCP, UDP, QUIC/HTTP3)
+        // which netstat -b misses for UDP/QUIC connections
+        
+        // Build connection lists by PID (PID is the reliable key since process
+        // names differ between lsof and nettop, e.g. "Brave " vs "Brave Browser H")
+        var connsByPid: [Int: [Connection]] = [:]
         for conn in conns {
-            let key = "\(conn.processName)-\(conn.pid)"
-            if appMap[key] == nil {
+            connsByPid[conn.pid, default: []].append(conn)
+        }
+        
+        // Build app entries from nettop data (accurate byte counts)
+        var appMap: [Int: AppTrafficEntry] = [:]  // keyed by PID
+        for nEntry in nettopEntries {
+            let pid = nEntry.pid
+            let nettopKey = "nettop-\(pid)"
+            let icon = appIcon(for: nEntry.processName, pid: pid)
+            let processConns = connsByPid[pid] ?? []
+            
+            // Calculate rate from nettop cumulative bytes
+            let prev = prevProcessBytes[nettopKey]
+            var inRate: Double = 0
+            var outRate: Double = 0
+            if let prev = prev, elapsed > 0 {
+                let dIn = nEntry.bytesIn >= prev.in ? Double(nEntry.bytesIn - prev.in) : 0
+                let dOut = nEntry.bytesOut >= prev.out ? Double(nEntry.bytesOut - prev.out) : 0
+                inRate = dIn / elapsed
+                outRate = dOut / elapsed
+            }
+            
+            var entry = AppTrafficEntry(
+                processName: nEntry.processName,
+                pid:         pid,
+                icon:        icon,
+                connections: processConns
+            )
+            entry.bytesIn = nEntry.bytesIn
+            entry.bytesOut = nEntry.bytesOut
+            entry.inRate = inRate
+            entry.outRate = outRate
+            appMap[pid] = entry
+            
+            // Update previous bytes for next calculation
+            prevProcessBytes[nettopKey] = (in: nEntry.bytesIn, out: nEntry.bytesOut)
+        }
+        
+        // Also include processes from lsof/netstat that nettop may have missed
+        // (e.g. processes with connections but no recent traffic)
+        for conn in conns {
+            if appMap[conn.pid] == nil {
                 let icon = appIcon(for: conn.processName, pid: conn.pid)
-                appMap[key] = AppTrafficEntry(
+                appMap[conn.pid] = AppTrafficEntry(
                     processName: conn.processName,
                     pid:         conn.pid,
                     icon:        icon,
-                    connections: []
+                    connections: connsByPid[conn.pid] ?? []
                 )
             }
-            appMap[key]!.connections.append(conn)
-            // Aggregate bytes per process
-            appMap[key]!.bytesIn += conn.bytesIn
-            appMap[key]!.bytesOut += conn.bytesOut
-        }
-
-        // Calculate rates for each process
-        for (key, var entry) in appMap {
-            let prev = prevProcessBytes[key]
-            let currIn = entry.bytesIn
-            let currOut = entry.bytesOut
-            
-            if let prev = prev, elapsed > 0 {
-                let dIn = currIn >= prev.in ? Double(currIn - prev.in) : 0
-                let dOut = currOut >= prev.out ? Double(currOut - prev.out) : 0
-                entry.inRate = dIn / elapsed
-                entry.outRate = dOut / elapsed
-            }
-            
-            // Update previous bytes for next calculation
-            prevProcessBytes[key] = (in: currIn, out: currOut)
-            appMap[key] = entry
         }
 
         // Sort by total bandwidth (in + out rate) descending
@@ -419,26 +522,36 @@ final class NetworkMonitor: ObservableObject {
         lastUpdated = now
     }
 
-    // ── netstat -ib parser (nonisolated static so it can run off main actor) ──
+    // ── netstat -ib parser: sum ALL active physical interfaces ────────────────
+    // Sums bytes across all en* interfaces (WiFi, Ethernet, etc.)
+    // This captures traffic regardless of which interface is active.
 
-    nonisolated static func readIfaceSampleSync(iface: String) -> InterfaceSample {
+    nonisolated static func readAllIfacesSampleSync() -> InterfaceSample {
         let output = shell(["netstat", "-ib"])
+        var totalIn: UInt64 = 0
+        var totalOut: UInt64 = 0
         for line in output.components(separatedBy: "\n") {
             let parts = line.split(separator: " ", omittingEmptySubsequences: true)
             guard parts.count >= 10,
-                  String(parts[0]) == iface,
                   parts[2].hasPrefix("<Link#") else { continue }
+            let ifName = String(parts[0])
+            // Include physical interfaces: en0, en1, etc. and bridge interfaces
+            // Skip loopback (lo*), virtual (utun*, gif*, stf*, awdl*, llw*, ap*)
+            guard ifName.hasPrefix("en") || ifName.hasPrefix("bridge") else { continue }
             let ibytes = UInt64(parts[6]) ?? 0
             let obytes = UInt64(parts[9]) ?? 0
-            return InterfaceSample(ibytes: ibytes, obytes: obytes)
+            totalIn += ibytes
+            totalOut += obytes
         }
-        return InterfaceSample(ibytes: 0, obytes: 0)
+        return InterfaceSample(ibytes: totalIn, obytes: totalOut)
     }
 
-    // ── netstat -n -b -f inet parser (nonisolated static) ───────────────────────
+    // ── netstat -n -b parser for connection listing ─────────────────────────────
+    // Now includes both IPv4 and IPv6 connections
 
     nonisolated static func readConnectionsSync() -> [Connection] {
-        let output = shell(["netstat", "-n", "-b", "-f", "inet"])
+        // Run netstat without -f filter to get both inet and inet6
+        let output = shell(["netstat", "-n", "-b"])
         var result: [Connection] = []
         for line in output.components(separatedBy: "\n") {
             let parts = line.split(separator: " ", omittingEmptySubsequences: true)
@@ -446,27 +559,54 @@ final class NetworkMonitor: ObservableObject {
             let proto = String(parts[0]).lowercased()
             guard proto.hasPrefix("tcp") || proto.hasPrefix("udp") else { continue }
 
-            func splitDotted(_ s: String) -> (String, String) {
-                guard let dot = s.lastIndex(of: ".") else { return (s, "0") }
-                let ip   = String(s[s.startIndex..<dot])
-                let port = String(s[s.index(after: dot)...])
-                return (ip, port)
+            let isIPv6 = proto.contains("6") || proto.hasSuffix("46")
+
+            // Parse addresses based on protocol family
+            let localAddr  = String(parts[3])
+            let remoteAddr = String(parts[4])
+            
+            let localIP: String
+            let localPort: String
+            let remoteIP: String
+            let remotePort: String
+            
+            if isIPv6 {
+                // IPv6: addresses use dot-separated port like IPv4 in netstat
+                // e.g., "fe80::10c3:5d2f:.51347" or "2001:db8::1.443"
+                (localIP, localPort) = splitIPv6Dotted(localAddr)
+                (remoteIP, remotePort) = splitIPv6Dotted(remoteAddr)
+            } else {
+                // IPv4: "1.2.3.4.port"
+                (localIP, localPort) = splitDottedAddr(localAddr)
+                (remoteIP, remotePort) = splitDottedAddr(remoteAddr)
             }
 
-            let (localIP,  localPort)  = splitDotted(String(parts[3]))
-            let (remoteIP, remotePort) = splitDotted(String(parts[4]))
+            guard remoteIP != "*", remoteIP != "0.0.0.0", remoteIP != "::",
+                  remoteIP != "*.*" else { continue }
 
-            guard remoteIP != "*", remoteIP != "0.0.0.0", remoteIP != "::" else { continue }
-
-            let state = parts.count > 5 ? String(parts[5]) : ""
-            
-            // Parse byte counts if available (netstat -b output)
-            // Format: Proto Recv-Q Send-Q Local Address Foreign Address (State) Bytes In Bytes Out
+            // Determine state and byte count columns
+            // TCP format: Proto Recv-Q Send-Q Local Foreign (state) rxbytes txbytes
+            // UDP format: Proto Recv-Q Send-Q Local Foreign         rxbytes txbytes
+            var state = ""
             var bytesIn: UInt64 = 0
             var bytesOut: UInt64 = 0
-            if parts.count >= 8 {
-                bytesIn = UInt64(parts[6]) ?? 0
-                bytesOut = UInt64(parts[7]) ?? 0
+            
+            if proto.hasPrefix("tcp") {
+                // TCP has a state column
+                if parts.count > 5 {
+                    state = String(parts[5])
+                }
+                // Byte counts come after state for TCP
+                if parts.count >= 8 {
+                    bytesIn = UInt64(parts[6]) ?? 0
+                    bytesOut = UInt64(parts[7]) ?? 0
+                }
+            } else {
+                // UDP has no state column — bytes are at indices 5 and 6
+                if parts.count >= 7 {
+                    bytesIn = UInt64(parts[5]) ?? 0
+                    bytesOut = UInt64(parts[6]) ?? 0
+                }
             }
             
             result.append(Connection(
@@ -483,6 +623,31 @@ final class NetworkMonitor: ObservableObject {
         }
         return result
     }
+}
+
+// ── Address parsing helpers ───────────────────────────────────────────────────
+
+/// Split IPv4 dotted address "1.2.3.4.port" → ("1.2.3.4", "port")
+private func splitDottedAddr(_ s: String) -> (String, String) {
+    guard let dot = s.lastIndex(of: ".") else { return (s, "0") }
+    let ip   = String(s[s.startIndex..<dot])
+    let port = String(s[s.index(after: dot)...])
+    return (ip, port)
+}
+
+/// Split IPv6 address from netstat "fe80::1234:5678.port" → ("fe80::1234:5678", "port")
+/// netstat uses dot to separate port even for IPv6
+private func splitIPv6Dotted(_ s: String) -> (String, String) {
+    // Find the last dot that separates the port number
+    // IPv6 addresses contain colons, so the last dot before a pure numeric suffix is the separator
+    guard let lastDot = s.lastIndex(of: ".") else { return (s, "0") }
+    let portStr = String(s[s.index(after: lastDot)...])
+    // Verify it's actually a port number
+    if let _ = UInt16(portStr) {
+        let ip = String(s[s.startIndex..<lastDot])
+        return (ip, portStr)
+    }
+    return (s, "0")
 }
 
 // ── Formatting helpers ────────────────────────────────────────────────────────

@@ -363,7 +363,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("NetWatch")
                             .font(.title2.bold())
-                        Text("en0 · Updated \(ts)")
+                        Text("All interfaces · Updated \(ts)")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
