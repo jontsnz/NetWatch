@@ -16,6 +16,9 @@ struct Connection: Identifiable {
     // Per-app attribution
     var processName: String = "Unknown"
     var pid: Int = 0
+    // Per-connection byte counts
+    var bytesIn: UInt64 = 0
+    var bytesOut: UInt64 = 0
 }
 
 struct AppTrafficEntry: Identifiable {
@@ -27,6 +30,11 @@ struct AppTrafficEntry: Identifiable {
     var internetConns: [Connection] { connections.filter { !$0.isLAN } }
     var lanConns:      [Connection] { connections.filter {  $0.isLAN } }
     var totalConns:    Int          { connections.count }
+    // Per-process bandwidth
+    var bytesIn: UInt64 = 0
+    var bytesOut: UInt64 = 0
+    var inRate: Double = 0
+    var outRate: Double = 0
 }
 
 struct InterfaceSample {
@@ -143,7 +151,7 @@ func parseLsof() -> [LsofEntry] {
             return (s, "0")
         }
 
-        let (localIP,  localPort)  = splitAddr(localSide)
+        let (_,  localPort)  = splitAddr(localSide)
         let (remoteIP, remotePort) = splitAddr(remoteSide)
 
         guard remoteIP != "*", remoteIP != "0.0.0.0", remoteIP != "::" else { continue }
@@ -213,6 +221,9 @@ final class NetworkMonitor: ObservableObject {
     private var timer: AnyCancellable?
     private let iface = "en0"
     private let interval: TimeInterval = 2
+    
+    // Per-process bandwidth tracking
+    private var prevProcessBytes: [String: (in: UInt64, out: UInt64)] = [:]
 
     init() {
         prevSample = readIfaceSample()
@@ -299,11 +310,32 @@ final class NetworkMonitor: ObservableObject {
                 )
             }
             appMap[key]!.connections.append(conn)
+            // Aggregate bytes per process
+            appMap[key]!.bytesIn += conn.bytesIn
+            appMap[key]!.bytesOut += conn.bytesOut
         }
 
-        // Sort by total connection count descending
+        // Calculate rates for each process
+        for (key, var entry) in appMap {
+            let prev = prevProcessBytes[key]
+            let currIn = entry.bytesIn
+            let currOut = entry.bytesOut
+            
+            if let prev = prev, elapsed > 0 {
+                let dIn = currIn >= prev.in ? Double(currIn - prev.in) : 0
+                let dOut = currOut >= prev.out ? Double(currOut - prev.out) : 0
+                entry.inRate = dIn / elapsed
+                entry.outRate = dOut / elapsed
+            }
+            
+            // Update previous bytes for next calculation
+            prevProcessBytes[key] = (in: currIn, out: currOut)
+            appMap[key] = entry
+        }
+
+        // Sort by total bandwidth (in + out rate) descending
         appEntries = appMap.values.sorted {
-            $0.totalConns > $1.totalConns
+            ($0.inRate + $0.outRate) > ($1.inRate + $1.outRate)
         }
 
         lastUpdated = now
@@ -325,10 +357,10 @@ final class NetworkMonitor: ObservableObject {
         return InterfaceSample(ibytes: 0, obytes: 0)
     }
 
-    // ── netstat -n -f inet parser ─────────────────────────────────────────────
+    // ── netstat -n -b -f inet parser ─────────────────────────────────────────────
 
     private func readConnections() -> [Connection] {
-        let output = shell(["netstat", "-n", "-f", "inet"])
+        let output = shell(["netstat", "-n", "-b", "-f", "inet"])
         var result: [Connection] = []
         for line in output.components(separatedBy: "\n") {
             let parts = line.split(separator: " ", omittingEmptySubsequences: true)
@@ -349,6 +381,16 @@ final class NetworkMonitor: ObservableObject {
             guard remoteIP != "*", remoteIP != "0.0.0.0", remoteIP != "::" else { continue }
 
             let state = parts.count > 5 ? String(parts[5]) : ""
+            
+            // Parse byte counts if available (netstat -b output)
+            // Format: Proto Recv-Q Send-Q Local Address Foreign Address (State) Bytes In Bytes Out
+            var bytesIn: UInt64 = 0
+            var bytesOut: UInt64 = 0
+            if parts.count >= 8 {
+                bytesIn = UInt64(parts[6]) ?? 0
+                bytesOut = UInt64(parts[7]) ?? 0
+            }
+            
             result.append(Connection(
                 proto:      proto,
                 localIP:    localIP,
@@ -356,7 +398,9 @@ final class NetworkMonitor: ObservableObject {
                 remoteIP:   remoteIP,
                 remotePort: remotePort,
                 state:      state,
-                isLAN:      isPrivateIP(remoteIP)
+                isLAN:      isPrivateIP(remoteIP),
+                bytesIn:    bytesIn,
+                bytesOut:   bytesOut
             ))
         }
         return result

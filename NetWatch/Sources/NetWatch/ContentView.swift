@@ -151,12 +151,13 @@ struct ConnectionRow: View {
 
 struct AppRow: View {
     let entry: AppTrafficEntry
-    @State private var expanded = false
+    let isExpanded: Bool
+    let onToggle: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // ── Header row ────────────────────────────────────────────────────
-            Button(action: { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }) {
+            Button(action: { withAnimation(.easeInOut(duration: 0.2)) { onToggle() } }) {
                 HStack(spacing: 10) {
                     // App icon
                     if let icon = entry.icon {
@@ -182,24 +183,22 @@ struct AppRow: View {
 
                     Spacer()
 
-                    // Connection counts
-                    HStack(spacing: 12) {
-                        if entry.internetConns.count > 0 {
-                            Label("\(entry.internetConns.count)", systemImage: "globe")
-                                .font(.caption)
+                    // Per-process bandwidth
+                    VStack(alignment: .trailing, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Label(formatRate(entry.inRate), systemImage: "arrow.down")
+                                .font(.system(.caption, design: .monospaced))
                                 .foregroundColor(.blue)
-                        }
-                        if entry.lanConns.count > 0 {
-                            Label("\(entry.lanConns.count)", systemImage: "house.fill")
-                                .font(.caption)
-                                .foregroundColor(.green)
+                            Label(formatRate(entry.outRate), systemImage: "arrow.up")
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundColor(.orange)
                         }
                         Text("\(entry.totalConns) conn\(entry.totalConns == 1 ? "" : "s")")
-                            .font(.caption)
+                            .font(.caption2)
                             .foregroundColor(.secondary)
                     }
 
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -210,7 +209,7 @@ struct AppRow: View {
             .buttonStyle(.plain)
 
             // ── Expanded connection list ───────────────────────────────────────
-            if expanded {
+            if isExpanded {
                 Divider()
                     .padding(.horizontal, 12)
 
@@ -329,6 +328,7 @@ enum MonitorTab: String, CaseIterable {
 struct ContentView: View {
     @StateObject private var monitor = NetworkMonitor()
     @State private var selectedTab: MonitorTab = .byApp
+    @State private var expandedProcesses: Set<String> = []
 
     var ts: String {
         let f = DateFormatter()
@@ -425,7 +425,18 @@ struct ContentView: View {
                                     .foregroundColor(.secondary)
                             }
                             ForEach(monitor.appEntries) { entry in
-                                AppRow(entry: entry)
+                                AppRow(
+                                    entry: entry,
+                                    isExpanded: expandedProcesses.contains("\(entry.processName)-\(entry.pid)"),
+                                    onToggle: {
+                                        let key = "\(entry.processName)-\(entry.pid)"
+                                        if expandedProcesses.contains(key) {
+                                            expandedProcesses.remove(key)
+                                        } else {
+                                            expandedProcesses.insert(key)
+                                        }
+                                    }
+                                )
                             }
                         }
                     }
