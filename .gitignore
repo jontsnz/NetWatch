@@ -59,5 +59,8 @@ env/
 *.swo
 *~
 
+# App bundles
+*.app/
+
 # Logs
 *.log

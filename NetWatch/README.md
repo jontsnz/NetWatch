@@ -27,6 +27,10 @@ NetWatch/
 ├── Package.swift                          # Swift Package Manager manifest
 ├── FEATURES.md                            # Feature roadmap
 ├── README.md                              # This file
+├── Resources/
+│   └── AppIcon.svg                        # App icon source (SVG)
+├── scripts/
+│   └── package-app.sh                     # Build & package as .app bundle
 └── Sources/
     └── NetWatch/
         ├── Info.plist                     # App metadata (embedded via linker flags)
@@ -87,6 +91,30 @@ The compiled binary is placed at `.build/release/NetWatch`.
 > ```bash
 > sudo .build/release/NetWatch
 > ```
+
+### Packaging as a macOS App
+
+To create a proper `NetWatch.app` bundle with an app icon — launchable from Spotlight, Launchpad, and the Dock:
+
+```bash
+./scripts/package-app.sh
+```
+
+This will:
+1. Build the release binary
+2. Generate an `.icns` app icon from `Resources/AppIcon.svg`
+3. Create `NetWatch.app` in the project directory
+
+To also install it to `/Applications`:
+
+```bash
+./scripts/package-app.sh --install
+```
+
+Once installed, you can launch NetWatch via:
+- **Spotlight** — `⌘ Space` → type "NetWatch"
+- **Launchpad** — find it in the grid
+- **Dock** — drag from `/Applications` to the Dock for quick access
 
 ### Clean Build
 

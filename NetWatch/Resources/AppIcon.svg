@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#1a1a2e"/>
+      <stop offset="100%" style="stop-color:#16213e"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#0f3460"/>
+      <stop offset="100%" style="stop-color:#533483"/>
+    </linearGradient>
+    <linearGradient id="line1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#00d2ff"/>
+      <stop offset="100%" style="stop-color:#3a7bd5"/>
+    </linearGradient>
+    <linearGradient id="line2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#f857a6"/>
+      <stop offset="100%" style="stop-color:#ff5858"/>
+    </linearGradient>
+    <linearGradient id="globe" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#00d2ff;stop-opacity:0.3"/>
+      <stop offset="100%" style="stop-color:#3a7bd5;stop-opacity:0.1"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded square background -->
+  <rect x="0" y="0" width="1024" height="1024" rx="228" ry="228" fill="url(#bg)"/>
+
+  <!-- Subtle inner glow -->
+  <rect x="40" y="40" width="944" height="944" rx="200" ry="200" fill="url(#glow)" opacity="0.3"/>
+
+  <!-- Globe circle -->
+  <circle cx="512" cy="460" r="240" fill="none" stroke="url(#globe)" stroke-width="3" opacity="0.6"/>
+  <!-- Globe horizontal lines -->
+  <ellipse cx="512" cy="460" rx="240" ry="80" fill="none" stroke="#3a7bd5" stroke-width="2" opacity="0.3"/>
+  <ellipse cx="512" cy="460" rx="240" ry="160" fill="none" stroke="#3a7bd5" stroke-width="2" opacity="0.2"/>
+  <!-- Globe vertical ellipse -->
+  <ellipse cx="512" cy="460" rx="100" ry="240" fill="none" stroke="#3a7bd5" stroke-width="2" opacity="0.3"/>
+  <!-- Globe vertical line -->
+  <line x1="512" y1="220" x2="512" y2="700" stroke="#3a7bd5" stroke-width="2" opacity="0.3"/>
+  <!-- Globe horizontal line -->
+  <line x1="272" y1="460" x2="752" y2="460" stroke="#3a7bd5" stroke-width="2" opacity="0.3"/>
+
+  <!-- Network nodes -->
+  <circle cx="512" cy="340" r="16" fill="#00d2ff" opacity="0.9"/>
+  <circle cx="380" cy="520" r="12" fill="#00d2ff" opacity="0.7"/>
+  <circle cx="644" cy="520" r="12" fill="#00d2ff" opacity="0.7"/>
+  <circle cx="440" cy="400" r="10" fill="#3a7bd5" opacity="0.6"/>
+  <circle cx="600" cy="420" r="10" fill="#3a7bd5" opacity="0.6"/>
+  <circle cx="512" cy="580" r="14" fill="#00d2ff" opacity="0.8"/>
+
+  <!-- Connection lines between nodes -->
+  <line x1="512" y1="340" x2="440" y2="400" stroke="#00d2ff" stroke-width="2" opacity="0.4"/>
+  <line x1="512" y1="340" x2="600" y2="420" stroke="#00d2ff" stroke-width="2" opacity="0.4"/>
+  <line x1="440" y1="400" x2="380" y2="520" stroke="#00d2ff" stroke-width="2" opacity="0.4"/>
+  <line x1="600" y1="420" x2="644" y2="520" stroke="#00d2ff" stroke-width="2" opacity="0.4"/>
+  <line x1="380" y1="520" x2="512" y2="580" stroke="#00d2ff" stroke-width="2" opacity="0.4"/>
+  <line x1="644" y1="520" x2="512" y2="580" stroke="#00d2ff" stroke-width="2" opacity="0.4"/>
+
+  <!-- Download sparkline (cyan) -->
+  <polyline
+    points="180,760 230,740 280,750 330,720 380,700 430,730 480,680 530,660 580,690 630,650 680,640 730,670 780,630 830,620"
+    fill="none"
+    stroke="url(#line1)"
+    stroke-width="5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    opacity="0.9"
+  />
+
+  <!-- Upload sparkline (pink/red) -->
+  <polyline
+    points="180,810 230,800 280,790 330,805 380,785 430,795 480,770 530,780 580,760 630,775 680,755 730,765 780,745 830,750"
+    fill="none"
+    stroke="url(#line2)"
+    stroke-width="4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    opacity="0.8"
+  />
+
+  <!-- Down arrow indicator -->
+  <polygon points="150,740 165,720 158,720 158,700 142,700 142,720 135,720" fill="#00d2ff" opacity="0.8"/>
+
+  <!-- Up arrow indicator -->
+  <polygon points="150,790 165,810 158,810 158,830 142,830 142,810 135,810" fill="#f857a6" opacity="0.8"/>
+
+  <!-- Subtle scan line effect -->
+  <line x1="180" y1="850" x2="830" y2="850" stroke="#ffffff" stroke-width="1" opacity="0.1"/>
+</svg>
