@@ -10,6 +10,17 @@ struct NetWatchApp: App {
         // (not inside a .app bundle). This sets the activation policy to "regular"
         // which gives the app a Dock icon and menu bar presence.
         NSApplication.shared.setActivationPolicy(.regular)
+
+        // When running as a bare binary (not inside a .app bundle), macOS won't
+        // have a bundle to read the icon or display name from. Set them manually.
+        if Bundle.main.bundleIdentifier == nil {
+            // Set the Dock icon to our programmatically-generated icon
+            NSApplication.shared.applicationIconImage = AppIconGenerator.makeIcon(size: 512)
+
+            // Set the process name so the menu bar shows "NetWatch" instead of
+            // the executable name
+            ProcessInfo.processInfo.processName = "NetWatch"
+        }
     }
 
     var body: some Scene {

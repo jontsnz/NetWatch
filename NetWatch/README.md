@@ -34,6 +34,7 @@ NetWatch/
 └── Sources/
     └── NetWatch/
         ├── Info.plist                     # App metadata (embedded via linker flags)
+        ├── AppIconGenerator.swift         # Programmatic icon for bare-binary mode
         ├── NetWatchApp.swift              # App entry point & menu bar scene
         ├── ContentView.swift              # Main window UI
         ├── MenuBarView.swift              # Menu bar popover view
